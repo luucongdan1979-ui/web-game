@@ -147,6 +147,8 @@ let battleDeckState = {
   timeLeft: 30,
   playerRainTurnsLeft: 0,
   botRainTurnsLeft: 0,
+  playerDragonTurnsLeft: 0,
+  botDragonTurnsLeft: 0,
   totalDamageDealt: 0,
   totalDamageTaken: 0,
   turnsPlayed: 0
@@ -1224,7 +1226,8 @@ window.importDataBackup = async function (event) {
 };
 
 /* ========================================================================== */
-/* HỆ THỐNG CHIẾN ĐẤU: LONG BÀO SỐ 7 (RỒNG BAY VÒNG QUANH & KHẠT LỬA),     */
+/* HỆ THỐNG CHIẾN ĐẤU: LONG BÀO SỐ 7 (RỒNG SVG BAY VÒNG ĐẤU TRƯỜNG, LỬA     */
+/* QUAY QUANH NGƯỜI BUFF, 3 VÒNG MỖI VÒNG KHẠT LỬA TRỪ 15 ATK/DEF ĐỐI THỦ), */
 /* ĐỔI TRẮNG THAY ĐEN, CHU CẤP 5M, BỎ CON, MÚA QUẠT, SÀM SỠ, HỒI CHIỀU      */
 /* TRỜI MƯA & BẢNG TỔNG KẾT SÁT THƯƠNG                                      */
 /* ========================================================================== */
@@ -1297,10 +1300,10 @@ function showBattleSummaryModal({ isVictory, damageDealt, damageTaken, turnsPlay
   });
 }
 
-function ensureRainKeyframes() {
-  if ($("arenaRainKeyframesStyle")) return;
+function ensureArenaFxKeyframes() {
+  if ($("arenaFxKeyframesStyle")) return;
   const style = document.createElement("style");
-  style.id = "arenaRainKeyframesStyle";
+  style.id = "arenaFxKeyframesStyle";
   style.textContent = `
     @keyframes arenaRainFall {
       0% {
@@ -1311,6 +1314,14 @@ function ensureRainKeyframes() {
         transform: translate3d(-24px, calc(100vh + 40px), 0) rotate(12deg);
         opacity: 0.25;
       }
+    }
+    @keyframes fireRingSpin {
+      0% { transform: translate(-50%, -50%) rotate(0deg); }
+      100% { transform: translate(-50%, -50%) rotate(360deg); }
+    }
+    @keyframes fireOrbPulse {
+      0%, 100% { transform: scale(1); opacity: 0.92; }
+      50% { transform: scale(1.25); opacity: 1; }
     }
   `;
   document.head.appendChild(style);
@@ -1334,7 +1345,7 @@ function syncArenaRainWeatherOverlay() {
     return;
   }
 
-  ensureRainKeyframes();
+  ensureArenaFxKeyframes();
 
   let layer = $("arenaRainWeatherOverlay");
   if (!layer) {
@@ -1412,15 +1423,52 @@ function syncArenaRainWeatherOverlay() {
   badge.textContent = `🌧️ Trời Mưa — Bạn: ${battleDeckState.playerRainTurnsLeft}v | Bot: ${battleDeckState.botRainTurnsLeft}v`;
 }
 
-function cleanupBattleFxOverlays(forceRemoveRain = false) {
+function removeDragonHudBadge() {
+  const badge = $("arenaDragonHudBadge");
+  if (badge) badge.remove();
+}
+
+function syncDragonHudBadge() {
+  const hasDragon = battleDeckState.playerDragonTurnsLeft > 0 || battleDeckState.botDragonTurnsLeft > 0;
+  if (!hasDragon) {
+    removeDragonHudBadge();
+    return;
+  }
+
+  let badge = $("arenaDragonHudBadge");
+  if (!badge) {
+    badge = document.createElement("div");
+    badge.id = "arenaDragonHudBadge";
+    badge.style.cssText = `
+      position: fixed;
+      top: 46px;
+      right: 14px;
+      z-index: 9997;
+      pointer-events: none;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(153, 27, 27, 0.92);
+      border: 1px solid rgba(253, 224, 71, 0.85);
+      color: #fef08a;
+      font-size: 12px;
+      font-weight: 800;
+    `;
+    document.body.appendChild(badge);
+  }
+
+  badge.textContent = `🐉 Rồng Lửa — Bạn: ${battleDeckState.playerDragonTurnsLeft}v | Bot: ${battleDeckState.botDragonTurnsLeft}v`;
+}
+
+function cleanupBattleFxOverlays(forceRemovePersistent = false) {
   document.querySelectorAll(
     ".screen-floating-number, .zero-def-fx-badge, .jail-cage-overlay, .money-stack-fx, .smoke-cloud-fx, .baby-abandon-fx, .fan-hand-fx, .sam-so-fx-layer, .swap-cards-fx-layer, .long-bao-fx-layer, .dragon-fire-fx-layer"
   ).forEach(el => el.remove());
   document.querySelectorAll(".card-zoom-active, .card-blink-hit, .card-blown-away").forEach(el => {
     el.classList.remove("card-zoom-active", "card-blink-hit", "card-blown-away");
   });
-  if (forceRemoveRain) {
+  if (forceRemovePersistent) {
     removeArenaRainOverlay();
+    removeDragonHudBadge();
   }
 }
 
@@ -1544,14 +1592,271 @@ async function zoomCardAndFloatScore({ slotKey, targetSide, prevScore, nextScore
   await sleep(160);
 }
 
-/* Hiệu ứng tách nhân vật khỏi lá bài, long bào mở rộng khoác lên, rồng bay vòng quanh & khạt lửa khiến đối phương bốc cháy */
-async function triggerLongBaoRobesEffect(skillSlotKey, charSlotKey, charId, targetSide, prevScore, nextScore, badgeText, opponentCharSlotKey = null) {
+/* Tạo SVG con rồng lửa uốn lượn (không dùng emoji icon) */
+function createCustomDragonSvg(width = 112, height = 74) {
+  return `
+    <svg viewBox="0 0 180 120" width="${width}" height="${height}" style="overflow:visible;display:block;filter:drop-shadow(0 0 12px rgba(251,146,60,0.95)) drop-shadow(0 0 22px rgba(239,68,68,0.8));">
+      <defs>
+        <linearGradient id="dragonBodyGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#fef08a"/>
+          <stop offset="45%" stop-color="#f97316"/>
+          <stop offset="100%" stop-color="#b91c1c"/>
+        </linearGradient>
+        <linearGradient id="dragonFlameGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+          <stop offset="0%" stop-color="#dc2626"/>
+          <stop offset="55%" stop-color="#fb923c"/>
+          <stop offset="100%" stop-color="#fef08a"/>
+        </linearGradient>
+      </defs>
+      <!-- Vây lửa lưng rồng -->
+      <path d="M 38 66 Q 44 34 56 54 Q 68 20 82 48 Q 98 16 112 46 Q 124 24 134 48" fill="url(#dragonFlameGrad)" opacity="0.92"/>
+      <!-- Thân rồng uốn lượn -->
+      <path d="M 18 74 C 42 42, 68 94, 96 62 C 118 38, 136 52, 154 44" fill="none" stroke="url(#dragonBodyGrad)" stroke-width="15" stroke-linecap="round"/>
+      <!-- Đốt vảy dọc thân -->
+      <circle cx="46" cy="63" r="4.5" fill="#fef08a" opacity="0.85"/>
+      <circle cx="72" cy="74" r="4.5" fill="#fef08a" opacity="0.85"/>
+      <circle cx="102" cy="57" r="4.5" fill="#fef08a" opacity="0.85"/>
+      <circle cx="128" cy="48" r="4" fill="#fef08a" opacity="0.85"/>
+      <!-- Râu rồng -->
+      <path d="M 152 38 Q 168 18 178 24" fill="none" stroke="#fde047" stroke-width="2.5" stroke-linecap="round"/>
+      <path d="M 150 48 Q 168 62 177 56" fill="none" stroke="#fb923c" stroke-width="2.5" stroke-linecap="round"/>
+      <!-- Sừng rồng -->
+      <path d="M 144 35 L 135 16 L 149 32" fill="#fef08a"/>
+      <path d="M 150 34 L 146 14 L 155 32" fill="#facc15"/>
+      <!-- Đầu rồng & mắt rực lửa -->
+      <ellipse cx="155" cy="43" rx="14" ry="10" fill="url(#dragonBodyGrad)" stroke="#fef08a" stroke-width="1.5"/>
+      <circle cx="159" cy="40" r="2.8" fill="#fef9c3"/>
+      <circle cx="159" cy="40" r="1.3" fill="#dc2626"/>
+    </svg>
+  `;
+}
+
+/* Tạo hiệu ứng lửa quay quanh nhân vật được buff */
+function createOrbitingFireRing(centerX, centerY, radiusX, radiusY, className = "buff-fire-ring") {
+  const ring = document.createElement("div");
+  ring.className = className;
+  ring.style.cssText = `
+    position: fixed;
+    left: ${centerX}px;
+    top: ${centerY}px;
+    width: ${radiusX * 2}px;
+    height: ${radiusY * 2}px;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    z-index: 10001;
+    animation: fireRingSpin 1.15s linear infinite;
+  `;
+
+  const orbCount = 8;
+  for (let i = 0; i < orbCount; i++) {
+    const deg = (i / orbCount) * 360;
+    const rad = (deg * Math.PI) / 180;
+    const px = radiusX + Math.cos(rad) * (radiusX - 10);
+    const py = radiusY + Math.sin(rad) * (radiusY - 10);
+
+    const orb = document.createElement("div");
+    orb.style.cssText = `
+      position: absolute;
+      left: ${px}px;
+      top: ${py}px;
+      width: 22px;
+      height: 22px;
+      transform: translate(-50%, -50%);
+      animation: fireOrbPulse 0.45s ease-in-out ${(i * 0.08).toFixed(2)}s infinite;
+    `;
+    orb.innerHTML = `
+      <svg viewBox="0 0 32 32" width="22" height="22" style="overflow:visible;">
+        <path d="M 16 2 C 23 10, 27 16, 24 23 C 22 28, 17 30, 16 30 C 12 30, 7 26, 8 20 C 9 16, 12 14, 11 9 C 13 10, 15 6, 16 2 Z" fill="#f97316"/>
+        <path d="M 16 10 C 20 15, 22 19, 20 24 C 19 27, 14 27, 13 23 C 12 20, 15 17, 16 10 Z" fill="#fef08a"/>
+      </svg>
+    `;
+    ring.appendChild(orb);
+  }
+
+  return ring;
+}
+
+/* Tạo tia lửa phóng từ đầu rồng tới ô đối thủ */
+function createDragonFlameBreathSvg() {
+  return `
+    <svg viewBox="0 0 150 64" width="128" height="54" style="overflow:visible;display:block;filter:drop-shadow(0 0 14px rgba(251,146,60,0.95)) drop-shadow(0 0 24px rgba(239,68,68,0.9));">
+      <path d="M 6 32 Q 48 6 92 24 Q 124 14 146 32 Q 124 50 92 40 Q 48 58 6 32 Z" fill="#ef4444" opacity="0.9"/>
+      <path d="M 16 32 Q 56 14 96 27 Q 120 22 138 32 Q 120 42 96 37 Q 56 50 16 32 Z" fill="#fb923c"/>
+      <path d="M 30 32 Q 66 22 102 30 Q 118 28 128 32 Q 118 36 102 34 Q 66 42 30 32 Z" fill="#fef08a"/>
+    </svg>
+  `;
+}
+
+/* Rồng bay quanh đấu trường & khạt lửa trừ 15 ATK hoặc DEF của đối thủ (dùng cho cả lượt kích hoạt và 2 lượt tiếp theo) */
+async function performDragonBreathAttackRound(casterSide, casterCharSlotKey, oppSide, oppCharSlotKey, oppStatChoice, oppAtkRef, oppDefRef, oppScoreRef, remainingTurnsAfter) {
+  ensureArenaFxKeyframes();
+
+  const casterEl = getSlotElementByKey(casterCharSlotKey);
+  const oppEl = getSlotElementByKey(oppCharSlotKey);
+  if (!casterEl || !oppEl) {
+    return { atk: oppAtkRef, def: oppDefRef, score: oppScoreRef, delta: 0, statUsed: oppStatChoice };
+  }
+
+  const cRect = casterEl.getBoundingClientRect();
+  const oRect = oppEl.getBoundingClientRect();
+
+  const casterCenterX = cRect.left + cRect.width / 2;
+  const casterCenterY = cRect.top + cRect.height / 2;
+  const oppCenterX = oRect.left + oRect.width / 2;
+  const oppCenterY = oRect.top + oRect.height / 2;
+
+  const fxLayer = document.createElement("div");
+  fxLayer.className = "dragon-fire-fx-layer";
+  fxLayer.style.cssText = `
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 10001;
+  `;
+
+  /* Vòng lửa quay quanh nhân vật được buff */
+  const fireRing = createOrbitingFireRing(
+    casterCenterX,
+    casterCenterY,
+    Math.max(46, cRect.width * 0.68),
+    Math.max(54, cRect.height * 0.68)
+  );
+  fxLayer.appendChild(fireRing);
+
+  /* Con rồng SVG bay vòng quanh khu vực đấu trường */
+  const dragonWrap = document.createElement("div");
+  dragonWrap.style.cssText = `
+    position: fixed;
+    left: ${casterCenterX}px;
+    top: ${casterCenterY - 40}px;
+    transform: translate(-50%, -50%);
+    z-index: 10002;
+    transition: opacity 0.25s ease;
+  `;
+  dragonWrap.innerHTML = createCustomDragonSvg(110, 72);
+  fxLayer.appendChild(dragonWrap);
+  document.body.appendChild(fxLayer);
+
+  const arenaCenterX = window.innerWidth * 0.5;
+  const arenaCenterY = Math.min(window.innerHeight * 0.52, Math.max(160, (casterCenterY + oppCenterY) * 0.5));
+  const orbitRx = Math.max(95, Math.min(window.innerWidth * 0.34, Math.abs(oppCenterX - casterCenterX) * 0.65 + 70));
+  const orbitRy = Math.max(68, Math.min(window.innerHeight * 0.24, Math.abs(oppCenterY - casterCenterY) * 0.55 + 55));
+
+  const steps = 16;
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const angle = t * Math.PI * 1.5 - Math.PI / 2;
+    const x = arenaCenterX + Math.cos(angle) * orbitRx;
+    const y = arenaCenterY + Math.sin(angle) * orbitRy;
+    const dx = -Math.sin(angle);
+    const dy = Math.cos(angle);
+    const rotDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+    dragonWrap.style.left = `${x}px`;
+    dragonWrap.style.top = `${y}px`;
+    dragonWrap.style.transform = `translate(-50%, -50%) rotate(${rotDeg}deg)`;
+    await sleep(45);
+  }
+
+  /* Con rồng hướng về phía đối thủ và khạt lửa */
+  const headX = parseFloat(dragonWrap.style.left) || arenaCenterX;
+  const headY = parseFloat(dragonWrap.style.top) || arenaCenterY;
+  const aimAngleDeg = (Math.atan2(oppCenterY - headY, oppCenterX - headX) * 180) / Math.PI;
+  dragonWrap.style.transition = "transform 0.2s ease";
+  dragonWrap.style.transform = `translate(-50%, -50%) rotate(${aimAngleDeg}deg) scale(1.12)`;
+  await sleep(180);
+
+  const breathEl = document.createElement("div");
+  breathEl.style.cssText = `
+    position: fixed;
+    left: ${headX}px;
+    top: ${headY}px;
+    transform: translate(-50%, -50%) rotate(${aimAngleDeg}deg) scale(0.45);
+    transform-origin: center;
+    z-index: 10003;
+    transition: left 0.36s cubic-bezier(0.22, 1, 0.36, 1), top 0.36s cubic-bezier(0.22, 1, 0.36, 1), transform 0.36s ease, opacity 0.28s ease;
+  `;
+  breathEl.innerHTML = createDragonFlameBreathSvg();
+  fxLayer.appendChild(breathEl);
+
+  await sleep(50);
+  breathEl.style.left = `${oppCenterX}px`;
+  breathEl.style.top = `${oppCenterY}px`;
+  breathEl.style.transform = `translate(-50%, -50%) rotate(${aimAngleDeg}deg) scale(1.25)`;
+
+  await sleep(380);
+  breathEl.style.opacity = "0";
+  setTimeout(() => breathEl.remove(), 280);
+
+  /* Trừ 15 điểm ATK hoặc DEF của đối thủ */
+  let nextAtk = oppAtkRef;
+  let nextDef = oppDefRef;
+  let statUsed = oppStatChoice === "DEF" ? "DEF" : "ATK";
+
+  if (statUsed === "ATK") {
+    if (nextAtk > 0) {
+      nextAtk = Math.max(0, nextAtk - 15);
+    } else if (nextDef > 0) {
+      statUsed = "DEF";
+      nextDef = Math.max(0, nextDef - 15);
+    }
+  } else {
+    if (nextDef > 0) {
+      nextDef = Math.max(0, nextDef - 15);
+    } else if (nextAtk > 0) {
+      statUsed = "ATK";
+      nextAtk = Math.max(0, nextAtk - 15);
+    }
+  }
+
+  const prevOppScore = oppScoreRef;
+  const nextOppScore = oppStatChoice === "ATK" ? nextAtk : nextDef;
+  const actualDelta = nextOppScore - prevOppScore;
+
+  oppEl.classList.add("card-blink-hit");
+  spawnScreenFloatingNumber(oppEl, `🔥 -15 ${statUsed} (${remainingTurnsAfter}v)`, "neg", -20);
+
+  const oppTotalEl = $(oppSide === "player" ? "playerCalcTotal" : "botCalcTotal");
+  const oppFormulaEl = $(oppSide === "player" ? "playerCalcFormula" : "botCalcFormula");
+  const oppPillEl = $(oppSide === "player" ? "playerCalcPill" : "botCalcPill");
+
+  if (oppPillEl) oppPillEl.classList.add("bump");
+  if (oppFormulaEl) {
+    oppFormulaEl.textContent = oppFormulaEl.textContent
+      ? `${oppFormulaEl.textContent} -15${statUsed}(🐉)`
+      : `-15${statUsed}(🐉)`;
+  }
+  animateScoreNumber(oppTotalEl, prevOppScore, nextOppScore, 420);
+
+  await sleep(650);
+
+  dragonWrap.style.opacity = "0";
+  fireRing.style.transition = "opacity 0.3s ease";
+  fireRing.style.opacity = "0";
+  oppEl.classList.remove("card-blink-hit");
+  if (oppPillEl) oppPillEl.classList.remove("bump");
+
+  await sleep(280);
+  fxLayer.remove();
+  syncDragonHudBadge();
+
+  return {
+    atk: nextAtk,
+    def: nextDef,
+    score: nextOppScore,
+    delta: actualDelta,
+    statUsed
+  };
+}
+
+/* Khoác Long Bào Số 7 lên nhân vật, bật lửa quay quanh người & kích hoạt rồng lửa 3 vòng */
+async function triggerLongBaoRobesEffect(skillSlotKey, charSlotKey, charId, targetSide, prevScore, nextScore, badgeText, isBuffApplied) {
   const skillEl = getSlotElementByKey(skillSlotKey);
   const charEl = getSlotElementByKey(charSlotKey);
-  const oppEl = opponentCharSlotKey ? getSlotElementByKey(opponentCharSlotKey) : null;
   const charCard = cards[charId];
   const robeCard = cards.longBaoSo7;
   if (!charEl || !charCard || !robeCard) return;
+
+  ensureArenaFxKeyframes();
 
   const cRect = charEl.getBoundingClientRect();
   const sRect = skillEl ? skillEl.getBoundingClientRect() : cRect;
@@ -1611,24 +1916,8 @@ async function triggerLongBaoRobesEffect(skillSlotKey, charSlotKey, charId, targ
     <div style="position:absolute;inset:0;background:radial-gradient(circle, rgba(254,240,138,0.28) 0%, rgba(185,28,28,0.35) 100%);"></div>
   `;
 
-  const dragonEl = document.createElement("div");
-  dragonEl.style.cssText = `
-    position: fixed;
-    left: ${centerX}px;
-    top: ${floatY - 46}px;
-    font-size: 38px;
-    line-height: 1;
-    transform: translate(-50%, -50%) scale(0.4);
-    opacity: 0;
-    filter: drop-shadow(0 0 14px rgba(250, 204, 21, 0.95)) drop-shadow(0 0 22px rgba(249, 115, 22, 0.85));
-    z-index: 10002;
-    transition: opacity 0.25s ease, transform 0.25s ease;
-  `;
-  dragonEl.textContent = "🐉";
-
   fxLayer.appendChild(charCutout);
   fxLayer.appendChild(robeCloak);
-  fxLayer.appendChild(dragonEl);
   document.body.appendChild(fxLayer);
 
   await sleep(80);
@@ -1647,107 +1936,25 @@ async function triggerLongBaoRobesEffect(skillSlotKey, charSlotKey, charId, targ
   robeCloak.style.transform = "translate(-50%, -50%) scaleX(1.08) scaleY(1.04)";
   robeCloak.style.opacity = "0.78";
 
+  /* Lửa quay quanh nhân vật được buff */
+  const buffFireRing = createOrbitingFireRing(centerX, floatY, cutW * 0.78, cutH * 0.68);
+  fxLayer.appendChild(buffFireRing);
+
   const totalEl = $(targetSide === "player" ? "playerCalcTotal" : "botCalcTotal");
   const formulaEl = $(targetSide === "player" ? "playerCalcFormula" : "botCalcFormula");
   const pillEl = $(targetSide === "player" ? "playerCalcPill" : "botCalcPill");
 
-  spawnScreenFloatingNumber(charEl, `👘 ${badgeText}`, "gold", -24);
-  if (pillEl) pillEl.classList.add("bump");
-  if (formulaEl && badgeText) {
-    formulaEl.textContent = formulaEl.textContent ? `${formulaEl.textContent} ${badgeText}` : badgeText;
-  }
-  animateScoreNumber(totalEl, prevScore, nextScore, 420);
-
-  /* Con rồng bay lượn quanh nhân vật */
-  dragonEl.style.opacity = "1";
-  dragonEl.style.transform = "translate(-50%, -50%) scale(1.15)";
-  const orbitSteps = 18;
-  const rx = Math.max(54, cutW * 0.85);
-  const ry = Math.max(36, cutH * 0.42);
-  for (let i = 0; i <= orbitSteps; i++) {
-    const angle = (i / orbitSteps) * Math.PI * 2 - Math.PI / 2;
-    const dx = Math.cos(angle) * rx;
-    const dy = Math.sin(angle) * ry;
-    const deg = (angle * 180) / Math.PI + 90;
-    dragonEl.style.left = `${centerX + dx}px`;
-    dragonEl.style.top = `${floatY + dy}px`;
-    dragonEl.style.transform = `translate(-50%, -50%) rotate(${deg}deg) scale(1.18)`;
-    await sleep(55);
+  if (isBuffApplied && badgeText) {
+    spawnScreenFloatingNumber(charEl, `🔥 ${badgeText}`, "gold", -24);
+    if (pillEl) pillEl.classList.add("bump");
+    if (formulaEl) {
+      formulaEl.textContent = formulaEl.textContent ? `${formulaEl.textContent} ${badgeText}` : badgeText;
+    }
+    animateScoreNumber(totalEl, prevScore, nextScore, 420);
   }
 
-  /* Con rồng khạt lửa sang đối phương khiến đối phương bốc cháy */
-  if (oppEl) {
-    const oRect = oppEl.getBoundingClientRect();
-    const oppCenterX = oRect.left + oRect.width / 2;
-    const oppCenterY = oRect.top + oRect.height / 2;
+  await sleep(750);
 
-    const launchX = centerX + (oppCenterX >= centerX ? 34 : -34);
-    const launchY = floatY - 12;
-    dragonEl.style.transition = "left 0.25s ease, top 0.25s ease, transform 0.25s ease";
-    dragonEl.style.left = `${launchX}px`;
-    dragonEl.style.top = `${launchY}px`;
-    dragonEl.style.transform = `translate(-50%, -50%) scale(1.32) ${oppCenterX < centerX ? "scaleX(-1)" : ""}`;
-    await sleep(240);
-
-    const fireStream = document.createElement("div");
-    fireStream.style.cssText = `
-      position: fixed;
-      left: ${launchX}px;
-      top: ${launchY}px;
-      transform: translate(-50%, -50%) scale(0.55);
-      font-size: 36px;
-      letter-spacing: -6px;
-      z-index: 10003;
-      filter: drop-shadow(0 0 16px rgba(255, 69, 0, 0.95)) drop-shadow(0 0 26px rgba(250, 204, 21, 0.9));
-      transition: left 0.45s cubic-bezier(0.22, 1, 0.36, 1), top 0.45s cubic-bezier(0.22, 1, 0.36, 1), transform 0.45s ease, opacity 0.35s ease;
-    `;
-    fireStream.textContent = "🔥🔥🔥";
-    fxLayer.appendChild(fireStream);
-
-    await sleep(60);
-    fireStream.style.left = `${oppCenterX}px`;
-    fireStream.style.top = `${oppCenterY}px`;
-    fireStream.style.transform = "translate(-50%, -50%) scale(1.45)";
-
-    await sleep(460);
-    fireStream.style.opacity = "0";
-    setTimeout(() => fireStream.remove(), 350);
-
-    const burnBox = document.createElement("div");
-    burnBox.style.cssText = `
-      position: fixed;
-      left: ${oRect.left - 4}px;
-      top: ${oRect.top - 8}px;
-      width: ${oRect.width + 8}px;
-      height: ${oRect.height + 12}px;
-      border-radius: 12px;
-      border: 2px solid rgba(251, 146, 60, 0.95);
-      background: radial-gradient(circle at 50% 75%, rgba(239, 68, 68, 0.42), rgba(249, 115, 22, 0.16) 70%, transparent 100%);
-      box-shadow: inset 0 0 18px rgba(239, 68, 68, 0.75), 0 0 22px rgba(249, 115, 22, 0.85);
-      display: flex;
-      align-items: flex-start;
-      justify-content: center;
-      gap: 4px;
-      padding-top: 2px;
-      font-size: 20px;
-      z-index: 10002;
-      transition: opacity 0.35s ease, transform 0.35s ease;
-    `;
-    burnBox.innerHTML = `<span>🔥</span><span>🔥</span><span>🔥</span>`;
-    fxLayer.appendChild(burnBox);
-    oppEl.classList.add("card-blink-hit");
-    spawnScreenFloatingNumber(oppEl, "🔥 BỐC CHÁY!", "neg", -20);
-
-    await sleep(920);
-    burnBox.style.opacity = "0";
-    burnBox.style.transform = "scale(1.08)";
-    oppEl.classList.remove("card-blink-hit");
-    await sleep(320);
-  } else {
-    await sleep(260);
-  }
-
-  dragonEl.style.opacity = "0";
   robeCloak.style.opacity = "0";
   robeCloak.style.transform = "translate(-50%, -50%) scale(0.75)";
   charCutout.style.top = `${baseY}px`;
@@ -2233,6 +2440,8 @@ function startAdvancedPveBattle() {
   battleDeckState.timeLeft = 30;
   battleDeckState.playerRainTurnsLeft = 0;
   battleDeckState.botRainTurnsLeft = 0;
+  battleDeckState.playerDragonTurnsLeft = 0;
+  battleDeckState.botDragonTurnsLeft = 0;
   battleDeckState.totalDamageDealt = 0;
   battleDeckState.totalDamageTaken = 0;
   battleDeckState.turnsPlayed = 0;
@@ -2516,6 +2725,7 @@ window.submitStatChoice = function (choice) {
   renderBattleSlots();
   resetBattleScoreHud(true);
   syncArenaRainWeatherOverlay();
+  syncDragonHudBadge();
 
   logAdvancedBattle(`[Hệ thống] Bạn chọn điểm ${choice}. Cả bộ bài của bạn và Bot đã lật lên! Bắt đầu tính điểm từng lá...`);
 
@@ -2548,6 +2758,9 @@ async function resolveBattleClash() {
   let pScore = pChoice === "ATK" ? pAtk : pDef;
   let bScore = bChoice === "ATK" ? bAtk : bDef;
 
+  let playerActivatesDragonNow = false;
+  let botActivatesDragonNow = false;
+
   await zoomCardAndFloatScore({
     slotKey: "P_CHAR",
     targetSide: "player",
@@ -2572,16 +2785,20 @@ async function resolveBattleClash() {
     let isLongBaoBuffApplied = false;
 
     if (pSkillKey === "longBaoSo7") {
+      battleDeckState.playerDragonTurnsLeft = 3;
+      playerActivatesDragonNow = true;
+      syncDragonHudBadge();
+
       if (pCharKey === "ronaldo") {
         if (pChoice === "DEF") {
           pDef = pDef * 2;
           pScore = pDef;
           skillBadge = "x2 DEF";
           isLongBaoBuffApplied = true;
-          logAdvancedBattle(`👘 [Long Bào Số 7] Mở long bào khoác lên Ronaldo -> x2 điểm DEF (${pScore}), rồng bay khạt lửa thiêu đốt Bot!`);
+          logAdvancedBattle(`👘 [Long Bào Số 7] Khoác long bào & lửa quay quanh Ronaldo -> x2 DEF (${pScore}), rồng bay 3 vòng khạt lửa trừ 15 ATK/DEF Bot mỗi vòng!`);
         } else {
-          skillBadge = "DEF Only";
-          logAdvancedBattle(`👘 [Long Bào Số 7] Ronaldo chỉ x2 khi chọn DEF (hiện chọn ${pChoice}), rồng bay khạt lửa thiêu đốt Bot!`);
+          skillBadge = "Rồng 3v";
+          logAdvancedBattle(`👘 [Long Bào Số 7] Lửa quay quanh Ronaldo (Ronaldo chỉ x2 khi chọn DEF), rồng bay 3 vòng khạt lửa trừ 15 ATK/DEF Bot mỗi vòng!`);
         }
       } else {
         if (pChoice === "ATK") {
@@ -2593,7 +2810,7 @@ async function resolveBattleClash() {
         }
         skillBadge = `+30 ${pChoice}`;
         isLongBaoBuffApplied = true;
-        logAdvancedBattle(`👘 [Long Bào Số 7] Mở long bào khoác lên ${pChar.name} -> +30 ${pChoice} (${pScore}), rồng bay khạt lửa thiêu đốt Bot!`);
+        logAdvancedBattle(`👘 [Long Bào Số 7] Khoác long bào & lửa quay quanh ${pChar.name} -> +30 ${pChoice} (${pScore}), rồng bay 3 vòng khạt lửa trừ 15 ATK/DEF Bot mỗi vòng!`);
       }
     } else if (pSkillKey === "doiTrangThayDen") {
       const nextPChoice = bChoice;
@@ -2640,8 +2857,8 @@ async function resolveBattleClash() {
         "player",
         prevP,
         pScore,
-        isLongBaoBuffApplied ? skillBadge : "+0",
-        "B_CHAR"
+        skillBadge,
+        isLongBaoBuffApplied
       );
     } else {
       await zoomCardAndFloatScore({
@@ -2745,15 +2962,19 @@ async function resolveBattleClash() {
     let isBotLongBaoBuffApplied = false;
 
     if (bSkillKey === "longBaoSo7") {
+      battleDeckState.botDragonTurnsLeft = 3;
+      botActivatesDragonNow = true;
+      syncDragonHudBadge();
+
       if (bCharKey === "ronaldo") {
         if (bChoice === "DEF") {
           bDef = bDef * 2;
           bScore = bDef;
           botSkillBadge = "x2 DEF";
           isBotLongBaoBuffApplied = true;
-          logAdvancedBattle(`👘 Bot mở long bào khoác lên Ronaldo -> x2 DEF (${bScore}), rồng bay khạt lửa thiêu đốt Bạn!`);
+          logAdvancedBattle(`👘 Bot khoác long bào & lửa quay quanh Ronaldo -> x2 DEF (${bScore}), rồng bay 3 vòng khạt lửa trừ 15 ATK/DEF của Bạn mỗi vòng!`);
         } else {
-          botSkillBadge = "DEF Only";
+          botSkillBadge = "Rồng 3v";
         }
       } else {
         if (bChoice === "ATK") {
@@ -2765,7 +2986,7 @@ async function resolveBattleClash() {
         }
         botSkillBadge = `+30 ${bChoice}`;
         isBotLongBaoBuffApplied = true;
-        logAdvancedBattle(`👘 Bot mở long bào khoác lên ${bChar.name} -> +30 ${bChoice} (${bScore}), rồng bay khạt lửa thiêu đốt Bạn!`);
+        logAdvancedBattle(`👘 Bot khoác long bào & lửa quay quanh ${bChar.name} -> +30 ${bChoice} (${bScore}), rồng bay 3 vòng khạt lửa trừ 15 ATK/DEF của Bạn mỗi vòng!`);
       }
     } else if (bSkillKey === "doiTrangThayDen") {
       const nextPChoice = bChoice;
@@ -2808,8 +3029,8 @@ async function resolveBattleClash() {
         "bot",
         prevB,
         bScore,
-        isBotLongBaoBuffApplied ? botSkillBadge : "+0",
-        "P_CHAR"
+        botSkillBadge,
+        isBotLongBaoBuffApplied
       );
     } else {
       await zoomCardAndFloatScore({
@@ -2903,6 +3124,51 @@ async function resolveBattleClash() {
       );
       await triggerSamSoEffect("B_SKILL", "P_CHAR", "player", pChoice, prevP, pScore, actualDelta);
     }
+  }
+
+  /* Thực thi Rồng Lửa 3 vòng: mỗi vòng khạt lửa vào đối thủ, trừ 15 ATK hoặc DEF */
+  if (battleDeckState.playerDragonTurnsLeft > 0) {
+    battleDeckState.playerDragonTurnsLeft = Math.max(0, battleDeckState.playerDragonTurnsLeft - 1);
+    const remP = battleDeckState.playerDragonTurnsLeft;
+    const res = await performDragonBreathAttackRound(
+      "player",
+      "P_CHAR",
+      "bot",
+      "B_CHAR",
+      bChoice,
+      bAtk,
+      bDef,
+      bScore,
+      remP
+    );
+    bAtk = res.atk;
+    bDef = res.def;
+    bScore = res.score;
+    logAdvancedBattle(
+      `🐉🔥 [Rồng Lửa Long Bào] Rồng bay quanh đấu trường khạt lửa vào Bot -> trừ 15 ${res.statUsed} (${res.delta}), còn ${remP} vòng!`
+    );
+  }
+
+  if (battleDeckState.botDragonTurnsLeft > 0) {
+    battleDeckState.botDragonTurnsLeft = Math.max(0, battleDeckState.botDragonTurnsLeft - 1);
+    const remB = battleDeckState.botDragonTurnsLeft;
+    const res = await performDragonBreathAttackRound(
+      "bot",
+      "B_CHAR",
+      "player",
+      "P_CHAR",
+      pChoice,
+      pAtk,
+      pDef,
+      pScore,
+      remB
+    );
+    pAtk = res.atk;
+    pDef = res.def;
+    pScore = res.score;
+    logAdvancedBattle(
+      `🐉🔥 [Rồng Lửa Bot] Rồng của Bot khạt lửa vào Bạn -> trừ 15 ${res.statUsed} (${res.delta}), còn ${remB} vòng!`
+    );
   }
 
   if (pSitKey) {
@@ -3084,6 +3350,7 @@ async function resolveBattleClash() {
   setTimeout(() => {
     cleanupBattleFxOverlays(false);
     syncArenaRainWeatherOverlay();
+    syncDragonHudBadge();
     battleDeckState.selectedSkill = null;
     battleDeckState.selectedCharacter = null;
     battleDeckState.selectedSituation = null;
